@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>パスカルの三角形・色塗りビジュアライザ（128行対応版）</title>
+  <style>
+    :root{ --bg:#0f172a; --panel:#111827; --text:#e5e7eb; --accent:#22c55e; --muted:#94a3b8; }
+    html,body{height:100%;}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,Meiryo,"Noto Sans JP",sans-serif;}
+    header{padding:8px 12px;background:var(--panel);position:sticky;top:0;z-index:10;border-bottom:1px solid #1f2937;}
+    h1{font-size:16px;margin:0;}
+    #controls{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;align-items:center}
+    .control{display:flex;gap:6px;align-items:center;background:#0b1220;border:1px solid #1f2937;padding:6px 8px;border-radius:8px}
+    .control label{font-size:12px;color:var(--muted)}
+    .control input[type="range"]{width:180px}
+    .btn{background:#1f2937;color:var(--text);border:none;border-radius:8px;padding:8px 10px;font-weight:600}
+    .btn:hover{background:#334155}
+    #stage{position:relative;height:calc(100vh - 120px);} #viewport{width:100%;height:100%;touch-action:none;background:#0a0f1f}
+    #legend{position:absolute;right:10px;bottom:10px;background:#0b1220;border:1px solid #1f2937;border-radius:8px;padding:6px 8px;font-size:12px;color:var(--muted)}
+    .pill{display:inline-block;border-radius:999px;padding:2px 8px;margin-left:6px;border:1px solid #334155;color:#cbd5e1}
+    .switch{vertical-align:middle}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>パスカルの三角形・色塗りビジュアライザ（タップで操作／iPad対応／128行）</h1>
+    <div id="controls">
+      <div class="control"><label>行数</label>
+        <input id="rows" type="range" min="3" max="128" value="24">
+        <span id="rowsVal">24</span>
+      </div>
+      <div class="control"><label>モード</label>
+        <select id="mode">
+          <option value="manual">手動塗り</option>
+          <option value="oddEven">奇数/偶数（シェルピンスキー）</option>
+          <option value="multiple">倍数 n</option>
+          <option value="modulo">法 m（余り配色）</option>
+        </select>
+        <span id="modeExtra"></span>
+      </div>
+      <div class="control"><label>パレット</label>
+        <select id="palette">
+          <option value="rainbow">虹</option>
+          <option value="blue">青系</option>
+          <option value="warm">暖色</option>
+          <option value="mono">モノトーン</option>
+        </select>
+      </div>
+      <div class="control"><label>セルサイズ</label>
+        <input id="cell" type="range" min="12" max="40" value="24">
+        <span id="cellVal">24</span>
+      </div>
+      <div class="control"><label>数字</label>
+        <input id="showNums" type="checkbox" class="switch" checked>
+        <label>境界線</label>
+        <input id="showStroke" type="checkbox" class="switch" checked>
+      </div>
+      <button class="btn" id="apply">色を適用</button>
+      <button class="btn" id="clear">クリア</button>
+      <button class="btn" id="zoomIn">ズーム＋</button>
+      <button class="btn" id="zoomOut">ズーム−</button>
+      <button class="btn" id="download">PNG保存</button>
+    </div>
+  </header>
+
+  <div id="stage">
+    <svg id="viewport"></svg>
+    <div id="legend">タップでセル選択／ピンチでズーム（＋／−ボタンも可）<span class="pill" id="fps">FPS: --</span></div>
+  </div>
+
+<script>
+(function(){
+  const svg = document.getElementById('viewport');
+  const rowsInput = document.getElementById('rows');
+  const rowsVal = document.getElementById('rowsVal');
+  const cellInput = document.getElementById('cell');
+  const cellVal = document.getElementById('cellVal');
+  const modeSel = document.getElementById('mode');
+  const modeExtra = document.getElementById('modeExtra');
+  const paletteSel = document.getElementById('palette');
+  const showNums = document.getElementById('showNums');
+  const showStroke = document.getElementById('showStroke');
+  const btnApply = document.getElementById('apply');
+  const btnClear = document.getElementById('clear');
+  const btnZoomIn = document.getElementById('zoomIn');
+  const btnZoomOut = document.getElementById('zoomOut');
+  const btnDownload = document.getElementById('download');
+  const fpsLabel = document.getElementById('fps');
+
+  let scale = 1;
+  let lastTime = performance.now();
+  let frames = 0;
+
+  function updateFPS(){
+    const now = performance.now();
+    frames++;
+    if(now - lastTime > 1000){
+      fpsLabel.textContent = 'FPS: ' + frames;
+      frames = 0; lastTime = now;
+    }
+    requestAnimationFrame(updateFPS);
+  }
+  updateFPS();
+
+  rowsInput.addEventListener('input', ()=>{ rowsVal.textContent = rowsInput.value; render(); });
+  cellInput.addEventListener('input', ()=>{ cellVal.textContent = cellInput.value; render(); });
+  modeSel.addEventListener('change', renderModeExtra);
+  showNums.addEventListener('change', render);
+  showStroke.addEventListener('change', render);
+
+  function renderModeExtra(){
+    modeExtra.innerHTML = '';
+    if(modeSel.value==='multiple'){
+      modeExtra.innerHTML = 'n = <input id="modeN" type="number" min="2" value="3" style="width:64px">';
+    }else if(modeSel.value==='modulo'){
+      modeExtra.innerHTML = 'm = <input id="modeM" type="number" min="2" value="3" style="width:64px">';
+    }
+  }
+  renderModeExtra();
+
+  function palette(name, k){
+    const tables = {
+      rainbow:["#0ea5e9","#22c55e","#eab308","#ef4444","#a855f7","#14b8a6","#f59e0b","#3b82f6"],
+      blue:["#dbeafe","#bfdbfe","#93c5fd","#60a5fa","#3b82f6","#2563eb","#1d4ed8","#1e40af"],
+      warm:["#fee2e2","#fecaca","#fdba74","#fbbf24","#f59e0b","#ef4444","#dc2626","#b91c1c"],
+      mono:["#f8fafc","#e2e8f0","#cbd5e1","#94a3b8","#64748b","#475569","#334155","#1e293b"]
+    };
+    const arr = tables[name]||tables.rainbow;
+    return arr[k % arr.length];
+  }
+
+  // BigInt for labels (safe), residues for color (fast & safe)
+  function binomTriangleBig(n){
+    const tri = [];
+    for(let i=0;i<n;i++){
+      tri[i] = [];
+      for(let j=0;j<=i;j++){
+        if(j===0 || j===i) tri[i][j]=1n;
+        else tri[i][j] = tri[i-1][j-1] + tri[i-1][j];
+      }
+    }
+    return tri;
+  }
+  function residuesTriangle(n, mod){
+    const tri = [];
+    for(let i=0;i<n;i++){
+      tri[i] = [];
+      for(let j=0;j<=i;j++){
+        if(j===0 || j===i) tri[i][j]=1 % mod;
+        else tri[i][j] = (tri[i-1][j-1] + tri[i-1][j]) % mod;
+      }
+    }
+    return tri;
+  }
+
+  const manual = new Map();
+
+  function render(){
+    const rows = parseInt(rowsInput.value,10);
+    const cell = parseInt(cellInput.value,10);
+
+    const pad = 8;
+    const width = (rows*cell) + pad*2;
+    const height = (rows*cell*0.9) + pad*2;
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.innerHTML = '';
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('transform', `scale(${scale})`);
+    svg.appendChild(g);
+
+    let resid = null; const mode = modeSel.value;
+    if(mode==='oddEven'){ resid = residuesTriangle(rows, 2); }
+    else if(mode==='multiple'){
+      const nEl = document.getElementById('modeN');
+      const n = nEl? Math.max(2, parseInt(nEl.value,10)||2) : 2;
+      resid = residuesTriangle(rows, n);
+    } else if(mode==='modulo'){
+      const mEl = document.getElementById('modeM');
+      const m = mEl? Math.max(2, parseInt(mEl.value,10)||3) : 3;
+      resid = residuesTriangle(rows, m);
+    }
+
+    let triLabel = null;
+    const wantLabels = showNums.checked;
+    const labelLimit = 48; // 少し拡大：48行まで BigInt ラベル表示
+    if(wantLabels && rows <= labelLimit){ triLabel = binomTriangleBig(rows); }
+
+    for(let i=0;i<rows;i++){
+      const y = pad + i * (cell*0.9);
+      const offset = (rows - i - 1) * (cell/2);
+      for(let j=0;j<=i;j++){
+        const x = pad + offset + j * cell;
+        let fill = '#0b1220';
+        if(mode==='oddEven'){
+          fill = (resid[i][j]===1)? palette(paletteSel.value, 3) : '#0b1220';
+        }else if(mode==='multiple'){
+          fill = (resid[i][j]===0)? palette(paletteSel.value, 4) : '#0b1220';
+        }else if(mode==='modulo'){
+          const r = resid[i][j];
+          fill = r===0? '#0b1220' : palette(paletteSel.value, r);
+        }else if(mode==='manual'){
+          const key = `${i}-${j}`; const idx = manual.get(key);
+          fill = (idx===undefined)? '#0b1220' : palette(paletteSel.value, idx);
+        }
+        const rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+        rect.setAttribute('x', x);
+        rect.setAttribute('y', y);
+        rect.setAttribute('width', cell*0.9);
+        rect.setAttribute('height', cell*0.9);
+        rect.setAttribute('rx', Math.min(6, cell*0.2));
+        rect.setAttribute('ry', Math.min(6, cell*0.2));
+        rect.setAttribute('stroke', showStroke.checked? '#1f2937':'none');
+        rect.setAttribute('stroke-width', showStroke.checked? '1':'0');
+        rect.setAttribute('fill', fill);
+        rect.addEventListener('pointerdown', ()=>{
+          if(modeSel.value!=='manual') return;
+          const key = `${i}-${j}`; const cur = manual.get(key);
+          manual.set(key, cur===undefined? 1 : (cur+1)); render();
+        });
+        g.appendChild(rect);
+        if(triLabel){
+          const valStr = triLabel[i][j].toString();
+          const text = document.createElementNS('http://www.w3.org/2000/svg','text');
+          text.setAttribute('x', x + (cell*0.45));
+          text.setAttribute('y', y + (cell*0.55));
+          text.setAttribute('fill', '#cbd5e1');
+          text.setAttribute('font-size', Math.max(9, cell*0.26));
+          text.setAttribute('text-anchor','middle');
+          text.setAttribute('pointer-events','none');
+          text.textContent = valStr;
+          g.appendChild(text);
+        }
+      }
+    }
+  }
+
+  btnApply.addEventListener('click', render);
+  btnClear.addEventListener('click', ()=>{ manual.clear(); render(); });
+  btnZoomIn.addEventListener('click', ()=>{ scale = Math.min(4, scale*1.2); render(); });
+  btnZoomOut.addEventListener('click', ()=>{ scale = Math.max(0.4, scale/1.2); render(); });
+
+  // pinch zoom
+  let pointers = new Map();
+  svg.addEventListener('pointerdown', (e)=>{ svg.setPointerCapture(e.pointerId); pointers.set(e.pointerId, {x:e.clientX,y:e.clientY}); });
+  svg.addEventListener('pointerup', (e)=>{ pointers.delete(e.pointerId); });
+  svg.addEventListener('pointermove', (e)=>{
+    if(pointers.size===2){
+      const pts = Array.from(pointers.values());
+      const prevDist = Math.hypot(pts[0].x-pts[1].x, pts[0].y-pts[1].y);
+      pointers.set(e.pointerId, {x:e.clientX,y:e.clientY});
+      const pts2 = Array.from(pointers.values());
+      const curDist = Math.hypot(pts2[0].x-pts2[1].x, pts2[0].y-pts2[1].y);
+      const ratio = curDist / prevDist;
+      if(isFinite(ratio) && ratio>0){ scale = Math.max(0.4, Math.min(4, scale * ratio)); render(); }
+    }else{ pointers.set(e.pointerId, {x:e.clientX,y:e.clientY}); }
+  });
+
+  // save as PNG
+  btnDownload.addEventListener('click', ()=>{
+    const serializer = new XMLSerializer();
+    const svgStr = serializer.serializeToString(svg);
+    const canvas = document.createElement('canvas');
+    const vb = svg.viewBox.baseVal; canvas.width = vb.width; canvas.height = vb.height;
+    const ctx = canvas.getContext('2d');
+    const img = new Image();
+    img.onload = ()=>{ ctx.fillStyle = '#0a0f1f'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0);
+      const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = 'pascal_triangle.png'; a.click(); };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgStr);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
